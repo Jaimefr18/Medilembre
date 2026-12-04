@@ -52,7 +52,7 @@
         <button type="button" aria-label="Mostrar senha" onclick={() => (show = !show)}><Icon name="eye" /></button>
       </div>
       <div style="text-align:right;margin:14px 0 18px">
-        <a class="link" href="/recuperar">Esqueci minha senha</a>
+        <a class="link" href="/redefinir">Esqueci minha senha</a>
       </div>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <button class="btn" disabled={busy}>Entrar <Icon name="arrow" /></button>

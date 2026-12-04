@@ -4,12 +4,14 @@
   import { tick } from "svelte";
   import Icon from "$lib/Icon.svelte";
   import { api } from "$lib/api";
+  import { CONSENT_TEXT, CONSENT_VERSION } from "@medilembre/shared";
 
   let code = $state("");
   let identifier = $state("");
   let password = $state("");
   let err = $state("");
   let busy = $state(false);
+  let consent = $state(false);
   let scanning = $state(false);
   let scanner: { stop(): Promise<void>; clear(): void } | null = null;
 
@@ -68,7 +70,7 @@
     err = "";
     busy = true;
     try {
-      await api("/auth/activate", { method: "POST", body: { code, identifier, password } });
+      await api("/auth/activate", { method: "POST", body: { code, identifier, password, consent, consentVersion: CONSENT_VERSION } });
       sessionStorage.setItem("ml:splash", "1");
       await goto("/");
     } catch (x) {
@@ -103,8 +105,12 @@
       <div class="in"><Icon name="phone" /><input id="u" bind:value={identifier} autocomplete="username" placeholder="Número de telemóvel ou email" required /></div>
       <label for="p">Senha (mínimo 8 caracteres)</label>
       <div class="in"><Icon name="lock" /><input id="p" type="password" bind:value={password} autocomplete="new-password" minlength="8" maxlength="128" required /></div>
+      <label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;font-size:14px;margin-top:18px">
+        <input type="checkbox" bind:checked={consent} style="margin-top:3px;width:20px;height:20px;flex:none" />
+        <span>{CONSENT_TEXT}</span>
+      </label>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
-      <button class="btn" style="margin-top:20px" disabled={busy}>Criar conta <Icon name="arrow" /></button>
+      <button class="btn" style="margin-top:20px" disabled={busy || !consent}>Criar conta <Icon name="arrow" /></button>
     </form>
 
     <div class="c" style="margin-top:18px"><a class="link" href="/entrar">Já tenho conta</a></div>

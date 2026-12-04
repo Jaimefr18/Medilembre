@@ -1,8 +1,15 @@
-import { DateYmd, PushSubscriptionInput, ReminderInput } from "@medilembre/shared";
+import {
+  CONSENT_TYPE,
+  CONSENT_VERSION,
+  DateYmd,
+  PushSubscriptionInput,
+  ReminderInput,
+} from "@medilembre/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
 import {
+  COOKIE,
   checkPassword,
   csrfGuard,
   endSession,
@@ -32,16 +39,22 @@ const Identifier = z
     "telemóvel ou email inválido",
   );
 
+const ActivateInput = z.object({
+  code: z.string().min(4).max(16).transform(normCode),
+  identifier: Identifier,
+  password: Password,
+  // Consentimento explícito (dados de saúde) e versão do texto que o utilizador viu.
+  consent: z.literal(true, {
+    errorMap: () => ({ message: "é necessário aceitar o consentimento" }),
+  }),
+  consentVersion: z.string().max(40),
+});
 const ResetInput = z.object({
   code: z.string().min(4).max(16).transform(normCode),
   password: Password,
 });
 const LoginInput = z.object({ identifier: Identifier, password: z.string().min(1).max(128) });
-const ActivateInput = z.object({
-  code: z.string().min(4).max(16).transform(normCode),
-  identifier: Identifier,
-  password: Password,
-});
+const DUP = { error: "esse contacto já tem conta; use Entrar" };
 
 const Ymd = DateYmd;
 
@@ -64,55 +77,74 @@ export async function clientRoutes(app: FastifyInstance) {
   // ---------- Autenticação ----------
   app.post("/auth/activate", strict, async (req, reply) => {
     const b = ActivateInput.parse(req.body);
-    const out = await withTx(async (c) => {
-      const code = await c.query(
-        `select customer_id, pharmacy_id from activation_codes
-         where code_hash = $1 and kind = 'activate' and used_at is null and expires_at > now() for update`,
-        [sha(b.code)],
-      );
-      if (!code.rows[0]) return null;
-      const { customer_id, pharmacy_id } = code.rows[0];
-      const taken = await c.query("select 1 from customer_logins where identifier = $1", [
-        b.identifier,
-      ]);
-      if (taken.rowCount) return "taken" as const;
-      await c.query(
-        "insert into customer_logins (customer_id, pharmacy_id, identifier, password_hash) values ($1,$2,$3,$4)",
-        [customer_id, pharmacy_id, b.identifier, await hashPassword(b.password)],
-      );
-      await c.query("update activation_codes set used_at = now() where code_hash = $1", [
-        sha(b.code),
-      ]);
-      await startSession(c, reply, customer_id, pharmacy_id, req.headers["user-agent"]);
-      return { customer_id, pharmacy_id };
-    });
+    if (b.consentVersion !== CONSENT_VERSION)
+      return reply
+        .code(400)
+        .send({ error: "texto de consentimento desatualizado; atualize a app" });
+    let out: { customer_id: string; pharmacy_id: string } | "taken" | null;
+    try {
+      out = await withTx(async (c) => {
+        const code = await c.query(
+          `select customer_id, pharmacy_id from activation_codes
+           where code_hash = $1 and kind = 'activate' and used_at is null and expires_at > now() for update`,
+          [sha(b.code)],
+        );
+        if (!code.rows[0]) return null;
+        const { customer_id, pharmacy_id } = code.rows[0];
+        const taken = await c.query(
+          "select 1 from customer_logins where identifier = $1 or customer_id = $2",
+          [b.identifier, customer_id],
+        );
+        if (taken.rowCount) return "taken" as const;
+        await c.query(
+          "insert into customer_logins (customer_id, pharmacy_id, identifier, password_hash) values ($1,$2,$3,$4)",
+          [customer_id, pharmacy_id, b.identifier, await hashPassword(b.password)],
+        );
+        // consents tem RLS por farmácia: fixa o tenant nesta transação para o INSERT passar o WITH CHECK.
+        await c.query("select set_config('app.pharmacy_id', $1, true)", [pharmacy_id]);
+        await c.query(
+          "insert into consents (pharmacy_id, customer_id, type, granted, version) values ($1,$2,$3,true,$4)",
+          [pharmacy_id, customer_id, CONSENT_TYPE, CONSENT_VERSION],
+        );
+        await c.query("update activation_codes set used_at = now() where code_hash = $1", [
+          sha(b.code),
+        ]);
+        await startSession(c, reply, customer_id, pharmacy_id, req.headers["user-agent"]);
+        return { customer_id, pharmacy_id };
+      });
+    } catch (e) {
+      // Corrida: dois pedidos com o mesmo contacto passam o SELECT e um falha no UNIQUE -> 409, nunca 500.
+      if ((e as { code?: string })?.code === "23505") {
+        reply.clearCookie(COOKIE, { path: "/" });
+        return reply.code(409).send(DUP);
+      }
+      throw e;
+    }
     if (out === null) return reply.code(400).send({ error: "código inválido ou expirado" });
-    if (out === "taken")
-      return reply.code(409).send({ error: "esse contacto já tem conta; use Entrar" });
+    if (out === "taken") return reply.code(409).send(DUP);
     return { ok: true };
   });
 
-  // Recuperação de senha: a farmácia gera um código `reset`; o cliente define a senha nova com ele.
+  // Redefinição de senha com código emitido pela farmácia (uso único, 24 h).
   app.post("/auth/reset", strict, async (req, reply) => {
     const b = ResetInput.parse(req.body);
     const ok = await withTx(async (c) => {
       const code = await c.query(
-        `select customer_id, pharmacy_id from activation_codes
+        `select customer_id from activation_codes
          where code_hash = $1 and kind = 'reset' and used_at is null and expires_at > now() for update`,
         [sha(b.code)],
       );
-      if (!code.rows[0]) return false;
-      const { customer_id, pharmacy_id } = code.rows[0];
-      const upd = await c.query(
+      const id = code.rows[0]?.customer_id;
+      if (!id) return false;
+      const up = await c.query(
         "update customer_logins set password_hash = $2 where customer_id = $1",
-        [customer_id, await hashPassword(b.password)],
+        [id, await hashPassword(b.password)],
       );
-      if (!upd.rowCount) return false;
+      if (!up.rowCount) return false;
       await c.query("update activation_codes set used_at = now() where code_hash = $1", [
         sha(b.code),
       ]);
-      await c.query("delete from client_sessions where customer_id = $1", [customer_id]); // termina sessões antigas
-      await startSession(c, reply, customer_id, pharmacy_id, req.headers["user-agent"]);
+      await c.query("delete from client_sessions where customer_id = $1", [id]); // termina sessões antigas
       return true;
     });
     return ok ? { ok: true } : reply.code(400).send({ error: "código inválido ou expirado" });

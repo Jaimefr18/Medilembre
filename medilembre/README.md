@@ -1,6 +1,6 @@
 # MediLembre
 
-PWA + API + worker + PostgreSQL (RLS por farmácia). Ver `docs/` e o plano de 28 dias.
+PWA + API + worker + PostgreSQL (RLS por farmácia). Ver [`docs/`](docs/decisoes.md) e [`docs/s2-painel-farmacia.md`](docs/s2-painel-farmacia.md).
 
 ## Arrancar (Ubuntu 24.04)
 
@@ -11,27 +11,33 @@ pnpm install
 pnpm db:up && pnpm db:migrate && pnpm db:seed
 pnpm vapid          # cola as chaves em .env (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY)
 pnpm dev            # web :5173, api :3000, worker
-pnpm test           # core + isolamento RLS (precisa da BD)
+pnpm test           # suíte completa (core, API, RLS, painel da farmácia, worker)
 ```
 
-## Dias 2-3: spike de Web Push no telemóvel
-Service Worker e Push exigem HTTPS. Com `pnpm dev` a correr:
+## Criar farmácia admin
 
 ```bash
-cloudflared tunnel --url http://localhost:5173
+pnpm pharmacy:create "Farmácia Central" admin@farmacia.ao "senha-com-10+-caracteres" [NIF] [telefone]
 ```
 
-Abre o URL `https://….trycloudflare.com` no telemóvel, toca em "Ativar lembretes" e agenda 1, 5 e 30 min.
-Testa: Chrome Android, Samsung Internet, Safari iPhone (ecrã inicial), poupança de bateria, ecrã bloqueado,
-sem rede 30 min. Regista % entregue, atraso e se aparece no ecrã bloqueado. O worker envia a cada minuto,
-por isso o atraso mínimo é até 60 s.
-
 ## Estrutura
-- `apps/web` SvelteKit (SPA estática) + service worker · `apps/api` Fastify · `apps/worker` pg-boss + web-push
-- `packages/core` regras puras (lembretes, fusos, estados) · `packages/shared` schemas zod
-- `db/migrations` SQL com RLS · `scripts/db.mjs` migrações e seed
+- `apps/web` SvelteKit (app do cliente + painel da farmácia `/farmacia` + Capacitor Android) + service worker
+- `apps/api` Fastify (`/api/*` cliente e `/api/farmacia/*` painel da farmácia)
+- `apps/worker` worker de lembretes + `web-push`
+- `packages/core` regras puras (lembretes, fusos, estados) · `packages/shared` schemas zod e consentimento
+- `db/migrations` SQL com RLS (`0001` a `0008`) · `scripts/db.mjs` migrações e seed
+
+## Verificação e qualidade
+
+```bash
+pnpm lint                               # biome check .
+pnpm typecheck                          # tsc --noEmit em todos os pacotes
+pnpm --filter @medilembre/web check     # svelte-kit sync && svelte-check
+pnpm --filter @medilembre/web build     # build estático Vite/SvelteKit
+pnpm test                               # vitest run
+```
 
 ## Notas importantes
 - A API liga como `medilembre_app` (sujeita a RLS); migrações e worker usam o admin. Nunca ligar a API como admin.
-- O guard de tenant atual (`x-pharmacy-id`) é só de desenvolvimento e recusa em produção; o dia 5 substitui-o por sessões.
-- Ainda não incluídos: Drizzle, Tailwind, painel da farmácia, QR, Caddy/deploy (entram nos dias 4, 8, 14).
+- As rotas de gestão da farmácia (`/api/farmacia/*`) exigem sessão via cookie `ml_ph` (`requirePharmacy`) e proteção CSRF (`x-ml: 1`).
+- O texto de consentimento em `packages/shared/src/consent.ts` é um rascunho a validar juridicamente na S5 (Lei 22/11).

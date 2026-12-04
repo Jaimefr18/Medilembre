@@ -1,1 +1,12 @@
 # Decisões (ADR curtas)
+
+## S2 · Painel da farmácia e integração com S1
+
+- **Guard e sessão da farmácia (`requirePharmacy`)**: O S1 autentica via cookie `ml_ph` (`pharmacyRoutes` em `apps/api/src/farmacia.ts`) e define `req.staff` e `req.pharmacy = { pharmacyId, userId }`. As rotas S2 (`farmaciaRoutes`) recebem `{ guard: requirePharmacy }` em `apps/api/src/index.ts` e nunca aceitam `pharmacyId` no corpo do pedido; todo o acesso à BD corre dentro de `withTenant(req.pharmacy.pharmacyId, ...)`.
+- **`activation_codes.kind` (`'activate' | 'reset'`)**: A migração `0007_pharmacy_panel.sql` (S1) definiu `check (kind in ('activate', 'reset'))`. A integração S2 manteve `'activate'` (em vez de `'activation'`) na API, nos testes e no constraint, evitando alterar dados existentes. Códigos antigos não usados do mesmo `kind` são apagados ao emitir um novo; apenas o hash SHA-256 é armazenado (`7 dias` para ativação, `24 horas` para reset).
+- **Consentimento explícito na ativação (`consents.version`)**: `/api/auth/activate` exige `consent: true` e `consentVersion === CONSENT_VERSION` (`packages/shared/src/consent.ts`), gravando em `consents` com `set_config('app.pharmacy_id', ..., true)` na transação (para respeitar RLS). O texto atual (`2026-12-v1`) é um rascunho provisório a validar juridicamente (Lei 22/11) na S5.
+- **Concorrência na ativação (`409` em vez de `500`)**: Em corridas de `POST /api/auth/activate` com o mesmo contacto ou cliente, a violação de unicidade do PostgreSQL (`23505`) limpa o cookie e responde `409`.
+- **Reset de senha (`/api/auth/reset`)**: Valida código `kind = 'reset'`, atualiza `password_hash`, marca `used_at`, apaga todas as `client_sessions` antigas do cliente e não inicia sessão automaticamente (o cliente entra via `/entrar` ou `/redefinir`).
+- **Produtos sem eliminação física (`DELETE /api/farmacia/products/:id`)**: Desativa o produto (`active = false`) em vez de apagar a linha, porque `client_reservations` referencia `pharmacy_products(id)`.
+- **Transições de estado das reservas**: Validadas por tabela em `packages/shared/src/index.ts` (`pendente -> confirmada | recusada`, `confirmada -> cancelada`) e aplicadas com `UPDATE ... WHERE status = ANY(...)`, registando `decided_at` e `decided_by`. Transições inválidas devolvem `409`.
+- **Adesão (`GET /api/farmacia/adherence`)**: Calcula doses previstas e tomadas nos últimos `1..30` dias (padrão `7`) no fuso horário da farmácia, contando apenas lembretes ativos existentes (lembretes apagados deixam de contar até existir soft delete na Fase 2).

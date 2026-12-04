@@ -6,7 +6,7 @@ import { z } from "zod";
 import { clientRoutes } from "./client.js";
 import { pool } from "./db.js";
 import { env } from "./env.js";
-import { pharmacyRoutes } from "./farmacia.js";
+import { farmaciaRoutes, pharmacyRoutes, requirePharmacy } from "./farmacia.js";
 
 // trustProxy em produção: o rate limit tem de ver o IP real atrás do proxy/Cloudflare.
 const app = Fastify({ logger: true, trustProxy: env.production, bodyLimit: 64 * 1024 });
@@ -26,9 +26,10 @@ app.setErrorHandler((err, _req, reply) => {
   return reply.code(500).send({ error: "erro interno" });
 });
 
-// Registar as rotas do cliente com prefixo /api
+// Registar as rotas do cliente e da farmácia com prefixo /api
 await app.register(clientRoutes, { prefix: "/api" });
 await app.register(pharmacyRoutes, { prefix: "/api/farmacia" });
+await app.register(farmaciaRoutes, { prefix: "/api/farmacia", guard: requirePharmacy });
 
 // Health check em /api/health (e fallback em /health)
 const healthHandler = async () => {
